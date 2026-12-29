@@ -16,7 +16,8 @@ export const DEFAULT_OPTIONS = {
   maxVisibleSessions: 3,
   truncateSessionTitles: true,
   showMetrics: true,
-  showAllProjects: true
+  showAllProjects: true,
+  checkForUpdates: true
 };
 
 /**
@@ -31,7 +32,8 @@ export function resolveOptions(...sources) {
     maxVisibleSessions: visibleRows(raw.maxVisibleSessions) ?? DEFAULT_OPTIONS.maxVisibleSessions,
     truncateSessionTitles: booleanValue(raw.truncateSessionTitles) ?? DEFAULT_OPTIONS.truncateSessionTitles,
     showMetrics: booleanValue(raw.showMetrics) ?? DEFAULT_OPTIONS.showMetrics,
-    showAllProjects: booleanValue(raw.showAllProjects) ?? DEFAULT_OPTIONS.showAllProjects
+    showAllProjects: booleanValue(raw.showAllProjects) ?? DEFAULT_OPTIONS.showAllProjects,
+    checkForUpdates: booleanValue(raw.checkForUpdates) ?? DEFAULT_OPTIONS.checkForUpdates
   };
 }
 function booleanValue(value) {

@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { SessionInfo } from "@opencode/client"
-import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
+import { MouseButton, type InputRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import { createSignal, createMemo, For, Show, onCleanup, createEffect } from "solid-js"
 import {
   MAX_DIRECTORIES,
@@ -20,6 +20,11 @@ import {
   truncateToWidth,
 } from "./sessions.js"
 import { resolveOptions } from "./options.js"
+import { findUpdate } from "./updates.js"
+
+// Keep dismissal when views remount or the plugin module reloads in this TUI process.
+const UPDATE_DISMISSED = Symbol.for("opencode-session-history.update-dismissed")
+const processState = globalThis as typeof globalThis & { [UPDATE_DISMISSED]?: boolean }
 
 /**
  * CLI plugin: append a Session History panel into the built-in sidebar.
@@ -54,6 +59,12 @@ export default Plugin.define({
     // answers them over `settings`; `context.options` wins if OpenCode ever
     // starts populating the TUI half too.
     const settings = createMemo(() => resolveOptions(serverOptions(), context.options))
+    const [updateVersion, setUpdateVersion] = createSignal<string>()
+    const updateCheck = new AbortController()
+    const dismissUpdate = () => {
+      processState[UPDATE_DISMISSED] = true
+      setUpdateVersion(undefined)
+    }
 
     let settingsRetry: ReturnType<typeof setTimeout> | undefined
     let settingsAttempts = 0
@@ -61,19 +72,26 @@ export default Plugin.define({
       const rpc = context.client.rpc(SessionHistory)
       const location = context.location ?? context.data.location.default()
       const result = (await rpc.settings({}, { location })) as SessionHistorySettingsOutput
+      if (updateCheck.signal.aborted) return
       setServerOptions({ ...result.options })
+      // Wait for configured options so disabling checks prevents the first request.
+      if (processState[UPDATE_DISMISSED]) return
+      void findUpdate(settings().checkForUpdates, updateCheck.signal).then((version) => {
+        if (!updateCheck.signal.aborted && !processState[UPDATE_DISMISSED]) setUpdateVersion(version)
+      })
     }
     const retrySettings = (error: unknown) => {
       const type = (error as { type?: string } | undefined)?.type
       // A missing method means the server half predates this TUI half; retrying
       // cannot help. Everything else (mainly `rpc.unavailable` while the
       // location activates) is retried a bounded number of times.
-      if (type === "rpc.method_not_found" || settingsAttempts >= 15) return
+      if (updateCheck.signal.aborted || type === "rpc.method_not_found" || settingsAttempts >= 15) return
       settingsAttempts++
       settingsRetry = setTimeout(() => void loadSettings().catch(retrySettings), 1000)
     }
     void loadSettings().catch(retrySettings)
     onCleanup(() => {
+      updateCheck.abort()
       if (settingsRetry !== undefined) clearTimeout(settingsRetry)
     })
 
@@ -117,6 +135,8 @@ export default Plugin.define({
           truncateSessionTitles={settings().truncateSessionTitles}
           showMetrics={settings().showMetrics}
           showAllProjects={settings().showAllProjects}
+          updateVersion={updateVersion()}
+          onDismissUpdate={dismissUpdate}
           width={HOME_PANEL_MAX_WIDTH - PANEL_TEXT_INSET}
         />
       ),
@@ -133,6 +153,8 @@ export default Plugin.define({
           truncateSessionTitles={settings().truncateSessionTitles}
           showMetrics={settings().showMetrics}
           showAllProjects={settings().showAllProjects}
+          updateVersion={updateVersion()}
+          onDismissUpdate={dismissUpdate}
         />
       ),
     })
@@ -161,6 +183,8 @@ function HomeHistoryPanel(props: {
   truncateSessionTitles: boolean
   showMetrics: boolean
   showAllProjects: boolean
+  updateVersion?: string
+  onDismissUpdate: () => void
 }) {
   const context = usePlugin()
   const [terminalWidth, setTerminalWidth] = createSignal(context.renderer.terminalWidth)
@@ -191,6 +215,8 @@ function HomeHistoryPanel(props: {
           truncateSessionTitles={props.truncateSessionTitles}
           showMetrics={props.showMetrics}
           showAllProjects={props.showAllProjects}
+          updateVersion={props.updateVersion}
+          onDismissUpdate={props.onDismissUpdate}
           width={Math.max(0, panelWidth() - PANEL_TEXT_INSET)}
           align="center"
         />
@@ -206,6 +232,8 @@ function SidebarHistory(props: {
   truncateSessionTitles: boolean
   showMetrics: boolean
   showAllProjects: boolean
+  updateVersion?: string
+  onDismissUpdate: () => void
   /** Fallback content width until the scrollbox has been laid out. */
   width: number
   /** Vertical placement of the whole block. The sidebar uses "top"; the home panel centers it. */
@@ -473,6 +501,29 @@ function SidebarHistory(props: {
     >
       <box flexDirection="column" border={["bottom"]} borderColor={context.theme.border?.base}>
         <text fg={context.theme.text.strong}>Session History</text>
+        <Show when={props.updateVersion}>
+          {(version) => (
+            <box flexDirection="row" alignSelf="flex-start" maxWidth="100%" backgroundColor="#facc15">
+              <text fg="#000000" flexShrink={1} wrapMode="none" selectable={false}>
+                {`Update available: v${version()}`}
+              </text>
+              <text
+                fg="#000000"
+                marginLeft={1}
+                flexShrink={0}
+                wrapMode="none"
+                selectable={false}
+                onMouseUp={(event) => {
+                  if (event.button !== MouseButton.LEFT) return
+                  event.stopPropagation()
+                  props.onDismissUpdate()
+                }}
+              >
+                [x]
+              </text>
+            </box>
+          )}
+        </Show>
         <box>
           <input
             ref={(el) => {

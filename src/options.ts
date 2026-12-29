@@ -21,6 +21,8 @@ export interface PanelOptions {
   showMetrics: boolean
   /** List sessions from every project, not just the current one. */
   showAllProjects: boolean
+  /** Check npm for a newer release when the TUI starts. */
+  checkForUpdates: boolean
 }
 
 export const DEFAULT_OPTIONS: PanelOptions = {
@@ -29,6 +31,7 @@ export const DEFAULT_OPTIONS: PanelOptions = {
   truncateSessionTitles: true,
   showMetrics: true,
   showAllProjects: true,
+  checkForUpdates: true,
 }
 
 /**
@@ -45,6 +48,7 @@ export function resolveOptions(...sources: readonly Readonly<Record<string, unkn
       booleanValue(raw.truncateSessionTitles) ?? DEFAULT_OPTIONS.truncateSessionTitles,
     showMetrics: booleanValue(raw.showMetrics) ?? DEFAULT_OPTIONS.showMetrics,
     showAllProjects: booleanValue(raw.showAllProjects) ?? DEFAULT_OPTIONS.showAllProjects,
+    checkForUpdates: booleanValue(raw.checkForUpdates) ?? DEFAULT_OPTIONS.checkForUpdates,
   }
 }
 

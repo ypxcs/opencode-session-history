@@ -3,9 +3,10 @@
  * This does not require the OpenCode runtime — it validates the input/output
  * shape of the RPC and the pure selection helpers used by the TUI plugin.
  */
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
   MAX_DIRECTORIES,
   SessionHistory,
@@ -24,6 +25,7 @@ import {
   truncateToWidth,
 } from "../src/sessions.js"
 import { resolveOptions } from "../src/options.js"
+import { findUpdate } from "../src/updates.js"
 import { build, defaultOutDir, TUI_ENTRY } from "../scripts/build.js"
 import type { Project, SessionInfo } from "@opencode/client"
 
@@ -71,6 +73,7 @@ assert(
       truncateSessionTitles: true,
       showMetrics: true,
       showAllProjects: true,
+      checkForUpdates: true,
     }),
   "no sources falls back to the documented defaults",
 )
@@ -105,6 +108,8 @@ assert(
 )
 assert(resolveOptions({ showMetrics: false }).showMetrics === false, "reads a boolean option")
 assert(resolveOptions({ showMetrics: "false" }).showMetrics === true, "ignores a wrongly typed boolean")
+assert(resolveOptions({ checkForUpdates: false }).checkForUpdates === false, "can disable update checks")
+assert(resolveOptions({ checkForUpdates: "false" }).checkForUpdates === true, "rejects a string update setting")
 assert(
   resolveOptions({ showAllProjects: false }, { showAllProjects: true }).showAllProjects === true,
   "later sources win",
@@ -113,6 +118,50 @@ assert(
   resolveOptions({ limit: 7, showMetrics: false }, { showAllProjects: false }).limit === 7,
   "keys absent from a later source keep their earlier value",
 )
+
+console.log("updates.find")
+const updateScratch = await mkdtemp(join(tmpdir(), "opencode-session-history-updates-"))
+try {
+  const signal = new AbortController().signal
+  const manifestURL = pathToFileURL(join(updateScratch, "package.json"))
+  const writeVersion = (version: string) =>
+    writeFile(manifestURL, JSON.stringify({ name: "opencode-session-history", version }))
+  await writeVersion("0.1.9")
+
+  let requests = 0
+  const mockNewRelease = async (url: string, init: RequestInit) => {
+    requests++
+    assert(url === "https://registry.npmjs.org/opencode-session-history/latest", "requests the npm latest tag")
+    assert(init.credentials === "omit" && init.signal, "uses a bounded request without credentials")
+    return Response.json({ version: "0.1.10" })
+  }
+  const disabled = resolveOptions({ checkForUpdates: false })
+  assert(await findUpdate(disabled.checkForUpdates, signal, mockNewRelease, manifestURL) === undefined,
+    "does not report updates when disabled")
+  assert(requests === 0, "disabled checks make no requests")
+  assert(await findUpdate(true, signal, mockNewRelease, manifestURL) === "0.1.10", "compares version components numerically")
+  assert(requests === 1, "an enabled check makes one request")
+
+  for (const version of ["0.1.9+build.1", "0.1.8", "0.2.0-beta.1", "0.02.0", "invalid"]) {
+    const result = await findUpdate(true, signal, async () => Response.json({ version }), manifestURL)
+    assert(result === undefined, `does not report ${version} as a newer stable release`)
+  }
+  assert(await findUpdate(true, signal, async () => new Response("not JSON"), manifestURL) === undefined,
+    "ignores malformed responses")
+  assert(await findUpdate(true, signal, async () => new Response(null, { status: 503 }), manifestURL) === undefined,
+    "ignores unsuccessful HTTP responses")
+  assert(await findUpdate(true, signal, async () => { throw new Error("offline") }, manifestURL) === undefined,
+    "ignores network failures")
+
+  await writeVersion("0.1.10-beta.1")
+  assert(await findUpdate(true, signal, mockNewRelease, manifestURL) === "0.1.10",
+    "the stable release is newer than its prerelease")
+  await writeVersion("unknown")
+  assert(await findUpdate(true, signal, mockNewRelease, manifestURL) === undefined && requests === 2,
+    "an unknown installed version skips the request")
+} finally {
+  await rm(updateScratch, { recursive: true, force: true })
+}
 
 console.log("sessions.listHeight")
 assert(sessionListHeight(3, true) === 9, "three rows with metrics need nine lines")

@@ -1,6 +1,6 @@
 {
   "name": "opencode-session-history",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "OpenCode V2 CLI plugin: a sidebar session-history panel with click-to-resume.",
   "type": "module",
   "license": "MIT",
@@ -16,6 +16,7 @@
   "files": [
     "dist",
     "src",
+    "docs/images/session-history-terminal.png",
     "README.md",
     "LICENSE",
     "SECURITY.md"

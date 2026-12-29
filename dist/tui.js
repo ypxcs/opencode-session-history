@@ -9,10 +9,16 @@ import { createElement as _$createElement } from "@opentui/solid";
 import { createComponent as _$createComponent } from "@opentui/solid";
 /** @jsxImportSource @opentui/solid */
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
+import { MouseButton } from "@opentui/core";
 import { createSignal, createMemo, For, Show, onCleanup, createEffect } from "solid-js";
 import { MAX_DIRECTORIES, SessionHistory } from "./rpc.js";
 import { filterSessions, HOME_PANEL_MAX_WIDTH, homePanelWidth, mergeSessions, projectLabel, scopeToCurrentProject, sessionListHeight, truncateToWidth } from "./sessions.js";
 import { resolveOptions } from "./options.js";
+import { findUpdate } from "./updates.js";
+
+// Keep dismissal when views remount or the plugin module reloads in this TUI process.
+const UPDATE_DISMISSED = Symbol.for("opencode-session-history.update-dismissed");
+const processState = globalThis;
 
 /**
  * CLI plugin: append a Session History panel into the built-in sidebar.
@@ -47,6 +53,12 @@ export default Plugin.define({
     // answers them over `settings`; `context.options` wins if OpenCode ever
     // starts populating the TUI half too.
     const settings = createMemo(() => resolveOptions(serverOptions(), context.options));
+    const [updateVersion, setUpdateVersion] = createSignal();
+    const updateCheck = new AbortController();
+    const dismissUpdate = () => {
+      processState[UPDATE_DISMISSED] = true;
+      setUpdateVersion(undefined);
+    };
     let settingsRetry;
     let settingsAttempts = 0;
     const loadSettings = async () => {
@@ -55,8 +67,14 @@ export default Plugin.define({
       const result = await rpc.settings({}, {
         location
       });
+      if (updateCheck.signal.aborted) return;
       setServerOptions({
         ...result.options
+      });
+      // Wait for configured options so disabling checks prevents the first request.
+      if (processState[UPDATE_DISMISSED]) return;
+      void findUpdate(settings().checkForUpdates, updateCheck.signal).then(version => {
+        if (!updateCheck.signal.aborted && !processState[UPDATE_DISMISSED]) setUpdateVersion(version);
       });
     };
     const retrySettings = error => {
@@ -64,12 +82,13 @@ export default Plugin.define({
       // A missing method means the server half predates this TUI half; retrying
       // cannot help. Everything else (mainly `rpc.unavailable` while the
       // location activates) is retried a bounded number of times.
-      if (type === "rpc.method_not_found" || settingsAttempts >= 15) return;
+      if (updateCheck.signal.aborted || type === "rpc.method_not_found" || settingsAttempts >= 15) return;
       settingsAttempts++;
       settingsRetry = setTimeout(() => void loadSettings().catch(retrySettings), 1000);
     };
     void loadSettings().catch(retrySettings);
     onCleanup(() => {
+      updateCheck.abort();
       if (settingsRetry !== undefined) clearTimeout(settingsRetry);
     });
 
@@ -121,6 +140,10 @@ export default Plugin.define({
         get showAllProjects() {
           return settings().showAllProjects;
         },
+        get updateVersion() {
+          return updateVersion();
+        },
+        onDismissUpdate: dismissUpdate,
         width: HOME_PANEL_MAX_WIDTH - PANEL_TEXT_INSET
       })
     });
@@ -144,7 +167,11 @@ export default Plugin.define({
         },
         get showAllProjects() {
           return settings().showAllProjects;
-        }
+        },
+        get updateVersion() {
+          return updateVersion();
+        },
+        onDismissUpdate: dismissUpdate
       })
     });
     return () => {
@@ -201,6 +228,12 @@ function HomeHistoryPanel(props) {
         },
         get showAllProjects() {
           return props.showAllProjects;
+        },
+        get updateVersion() {
+          return props.updateVersion;
+        },
+        get onDismissUpdate() {
+          return props.onDismissUpdate;
         },
         get width() {
           return Math.max(0, panelWidth() - PANEL_TEXT_INSET);
@@ -484,6 +517,39 @@ function SidebarHistory(props) {
     _$setProp(_el$3, "flexDirection", "column");
     _$setProp(_el$3, "border", ["bottom"]);
     _$insertNode(_el$4, _$createTextNode(`Session History`));
+    _$insert(_el$3, _$createComponent(Show, {
+      get when() {
+        return props.updateVersion;
+      },
+      children: version => (() => {
+        var _el$0 = _$createElement("box"),
+          _el$1 = _$createElement("text"),
+          _el$10 = _$createElement("text");
+        _$insertNode(_el$0, _el$1);
+        _$insertNode(_el$0, _el$10);
+        _$setProp(_el$0, "flexDirection", "row");
+        _$setProp(_el$0, "alignSelf", "flex-start");
+        _$setProp(_el$0, "maxWidth", "100%");
+        _$setProp(_el$0, "backgroundColor", "#facc15");
+        _$setProp(_el$1, "fg", "#000000");
+        _$setProp(_el$1, "flexShrink", 1);
+        _$setProp(_el$1, "wrapMode", "none");
+        _$setProp(_el$1, "selectable", false);
+        _$insert(_el$1, () => `Update available: v${version()}`);
+        _$insertNode(_el$10, _$createTextNode(`[x]`));
+        _$setProp(_el$10, "fg", "#000000");
+        _$setProp(_el$10, "marginLeft", 1);
+        _$setProp(_el$10, "flexShrink", 0);
+        _$setProp(_el$10, "wrapMode", "none");
+        _$setProp(_el$10, "selectable", false);
+        _$setProp(_el$10, "onMouseUp", event => {
+          if (event.button !== MouseButton.LEFT) return;
+          event.stopPropagation();
+          props.onDismissUpdate();
+        });
+        return _el$0;
+      })()
+    }), _el$6);
     _$insertNode(_el$6, _el$7);
     _$use(el => {
       inputRef = el;
@@ -498,10 +564,10 @@ function SidebarHistory(props) {
       },
       get fallback() {
         return (() => {
-          var _el$0 = _$createElement("text");
-          _$insert(_el$0, () => query() ? "No matches" : "No previous sessions");
-          _$effect(_$p => _$setProp(_el$0, "fg", context.theme.text.muted, _$p));
-          return _el$0;
+          var _el$12 = _$createElement("text");
+          _$insert(_el$12, () => query() ? "No matches" : "No previous sessions");
+          _$effect(_$p => _$setProp(_el$12, "fg", context.theme.text.muted, _$p));
+          return _el$12;
         })();
       },
       get children() {
@@ -524,35 +590,35 @@ function SidebarHistory(props) {
             const title = () => props.truncateSessionTitles ? truncateToWidth(label, textWidth() - (isStale() ? 2 : 0)) : label;
             const metric = () => truncateToWidth(`${props.showAllProjects ? `${projectLabel(s.location.directory)} · ` : ""}` + `${formatRelative(s.time.updated)} · $${s.cost.toFixed(2)}`, textWidth());
             return (() => {
-              var _el$1 = _$createElement("box"),
-                _el$10 = _$createElement("text");
-              _$insertNode(_el$1, _el$10);
-              _$setProp(_el$1, "flexDirection", "column");
-              _$setProp(_el$1, "border", ["bottom"]);
-              _$setProp(_el$1, "onMouseDown", () => onMouseDown(s.id));
-              _$setProp(_el$1, "onMouseUp", () => onMouseUp(s.id, s.location.directory));
-              _$insert(_el$10, (() => {
+              var _el$13 = _$createElement("box"),
+                _el$14 = _$createElement("text");
+              _$insertNode(_el$13, _el$14);
+              _$setProp(_el$13, "flexDirection", "column");
+              _$setProp(_el$13, "border", ["bottom"]);
+              _$setProp(_el$13, "onMouseDown", () => onMouseDown(s.id));
+              _$setProp(_el$13, "onMouseUp", () => onMouseUp(s.id, s.location.directory));
+              _$insert(_el$14, (() => {
                 var _c$ = _$memo(() => !!isStale());
                 return () => _c$() ? (() => {
-                  var _el$12 = _$createElement("span");
-                  _$insertNode(_el$12, _$createTextNode(`✗ `));
-                  _$effect(_$p => _$setProp(_el$12, "style", {
+                  var _el$16 = _$createElement("span");
+                  _$insertNode(_el$16, _$createTextNode(`✗ `));
+                  _$effect(_$p => _$setProp(_el$16, "style", {
                     fg: context.theme.text.feedback.error.base
                   }, _$p));
-                  return _el$12;
+                  return _el$16;
                 })() : null;
               })(), null);
-              _$insert(_el$10, title, null);
-              _$insert(_el$1, _$createComponent(Show, {
+              _$insert(_el$14, title, null);
+              _$insert(_el$13, _$createComponent(Show, {
                 get when() {
                   return props.showMetrics;
                 },
                 get children() {
-                  var _el$11 = _$createElement("text");
-                  _$setProp(_el$11, "wrapMode", "none");
-                  _$insert(_el$11, metric);
-                  _$effect(_$p => _$setProp(_el$11, "fg", context.theme.text.muted, _$p));
-                  return _el$11;
+                  var _el$15 = _$createElement("text");
+                  _$setProp(_el$15, "wrapMode", "none");
+                  _$insert(_el$15, metric);
+                  _$effect(_$p => _$setProp(_el$15, "fg", context.theme.text.muted, _$p));
+                  return _el$15;
                 }
               }), null);
               _$effect(_p$ => {
@@ -560,10 +626,10 @@ function SidebarHistory(props) {
                   _v$13 = context.theme.border?.base,
                   _v$14 = isStale() ? context.theme.text.muted : isActive() ? context.theme.text.strong : context.theme.text.base,
                   _v$15 = props.truncateSessionTitles ? "none" : "word";
-                _v$12 !== _p$.e && (_p$.e = _$setProp(_el$1, "id", _v$12, _p$.e));
-                _v$13 !== _p$.t && (_p$.t = _$setProp(_el$1, "borderColor", _v$13, _p$.t));
-                _v$14 !== _p$.a && (_p$.a = _$setProp(_el$10, "fg", _v$14, _p$.a));
-                _v$15 !== _p$.o && (_p$.o = _$setProp(_el$10, "wrapMode", _v$15, _p$.o));
+                _v$12 !== _p$.e && (_p$.e = _$setProp(_el$13, "id", _v$12, _p$.e));
+                _v$13 !== _p$.t && (_p$.t = _$setProp(_el$13, "borderColor", _v$13, _p$.t));
+                _v$14 !== _p$.a && (_p$.a = _$setProp(_el$14, "fg", _v$14, _p$.a));
+                _v$15 !== _p$.o && (_p$.o = _$setProp(_el$14, "wrapMode", _v$15, _p$.o));
                 return _p$;
               }, {
                 e: undefined,
@@ -571,7 +637,7 @@ function SidebarHistory(props) {
                 a: undefined,
                 o: undefined
               });
-              return _el$1;
+              return _el$13;
             })();
           }
         }));
